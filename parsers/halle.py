@@ -35,7 +35,7 @@ class Canteen(EasySource):
 
                     for dayMenu in allDaysMenu:
 
-                        name = dayMenu.find('h6', attrs={'class': 'food_title'}).text.strip()
+                        name = dayMenu.find('p', attrs={'class': 'food_title'}).text.strip()
                         if not name:
                             continue
 
@@ -44,15 +44,19 @@ class Canteen(EasySource):
                         else:
                             category = 'Hauptessen'
 
-                        priceList = dayMenu.find_all('dd')
-                        prices = {'student': priceList[0].text.strip(), 'employee': priceList[1].text.strip(), 'other': priceList[2].text.strip()}
+                        priceList = dayMenu.find('p', attrs={'class': 'prices'}).text.strip()
+                        priceList = priceList.rstrip('€').split('/')
+                        priceList = list(map(lambda x: x.strip(), priceList))
+                        prices = {'student': priceList[0], 'employee': priceList[1], 'other': priceList[2]}
 
-                        noteSpans = dayMenu.find_all('span', attrs={'data-toggle': 'tooltip'})
-                        notes = set()
-                        for span in noteSpans:
-                            note = span.get('title')
-                            if note != '':
-                                notes.add(note)
+                        notesDiv = dayMenu.find('div', attrs={'class': 'collapse'})
+
+                        if notesDiv:
+                            notes = notesDiv.text.split(', ')
+                            notes = list(filter(lambda x: x, notes))
+                            notes = set(notes)
+                        else:
+                            notes = set()
 
                         self.feed.addMeal(date, category, name, prices=prices, notes=notes)
 
