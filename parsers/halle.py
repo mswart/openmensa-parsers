@@ -63,23 +63,50 @@ class Canteen(EasySource):
                 pos += 1
 
     def extract_metadata(self):
-        url_template = 'http://www.studentenwerk-halle.de/mensen-cafebars/{}/'
+        url_template = 'https://www.studentenwerk-halle.de/mensen-cafebars/{}/'
         url = url_template.format(self.meta)
         document = self.parse_remote(url)
 
-        contactInfo = document.find('div', attrs={'itemprop': 'areaServed'})
-        member = document.find('div', attrs={'itemprop': 'member'})
-        address = contactInfo.find(attrs={'itemprop': 'address'})
-        street = address.find(attrs={'itemprop': 'streetAddress'}).text
-        postalCode = address.find(attrs={'itemprop': 'postalCode'}).text
-        city = address.find(attrs={'itemprop': 'addressLocality'}).text
+        sidebar = document.find('div', attrs={'class': 'aside'}).find_all('div', attrs={'class': 'box'})
+
+        address = None
+
+        for item in sidebar:
+            icon = item.css.select('h2 > span')
+
+            if len(icon) == 1: icon = icon[0]
+            else: icon = None
+
+            if icon: icon = icon['class']
+
+            if icon == ['icon-marker']: address = item
+
+        address_lines = []
+        address_start_new_line = True
+
+        for part in address.find(attrs={'itemprop': 'address'}).contents:
+            if part.name == 'br': address_start_new_line = True
+            else:
+                if address_start_new_line:
+                    address_lines.append([])
+                    address_start_new_line = False
+
+                address_lines[-1].append(part.text)
+
+        match address_lines:
+            case [[street], [postalCode, city]]:
+                street = street.strip()
+                postalCode = postalCode.strip()
+                city = city.strip()
+            case _:
+                raise Exception('unexpected address structure')
 
         canteen = self.feed
-        canteen.name = contactInfo.find(attrs={'itemprop': 'name'}).text
+        canteen.name = address.find('h3', attrs={'itemprop': 'name'}).text
         canteen.availability = 'public'
         canteen.address = '{}, {} {}'.format(street, postalCode, city)
         canteen.city = city
-        canteen.phone = member.find(attrs={'itemprop': 'telephone'}).text
+        canteen.phone = None # still on the page, but difficult to parse and not used
 
     @Source.today_feed
     def today(self, request):
