@@ -6,7 +6,7 @@ from utils import Parser
 
 from pyopenmensa.feed import LazyBuilder
 
-# https://www.swcz.de/de/verpflegung/informationen/
+# https://www.swcz.de/de/mensen-cafeterien/kennzeichnung-qualitaetssicherung/
 
 legend = {
     '1': 'mit Farbstoff',
@@ -21,7 +21,7 @@ legend = {
     '10': 'phenylalaninhaltig',
     '11': 'koffeinhaltig',
     '12': 'chininhaltig',
-    '13': 'Glutenhaltiges Getreide',
+    '13': 'enthält Azofarbstoffe',
     '14': 'Krebstiere',
     '15': 'Eier',
     '16': 'Fisch',
@@ -35,13 +35,6 @@ legend = {
     '24': 'Sulfit/Schwefel',
     '25': 'Lupine',
     '26': 'Weichtiere',
-    '35': 'enthält Azofarbstoffe',
-    '36': 'mit Molkeneiweiß',
-    '37': 'mit Milchpulver',
-    '38': 'mit Milcheiweiß',
-    '39': 'mit Eiklar',
-    '40': 'unter Verwendung von Milch',
-    '41': 'unter Verwendung von Sahne',
     '43': 'mit kakaohaltiger Fettglasur',
     '44': 'mit Alkohol',
     '45': 'mit Gelatine',
@@ -54,7 +47,21 @@ legend = {
     '53': 'Lamm',
     '54': 'Geflügel',
     '55': 'Wild',
-    '56': 'Fisch'
+    '56': 'Fisch',
+    '71': 'Mandel',
+    '72': 'Haselnüsse',
+    '73': 'Walnüsse',
+    '74': 'Cashewnüsse',
+    '75': 'Pekannüsse',
+    '76': 'Paranüsse',
+    '77': 'Pistazien',
+    '78': 'Macadamianüsse',
+    '81': 'Weizen',
+    '82': 'Roggen',
+    '83': 'Gerste',
+    '84': 'Hafer',
+    '85': 'Dinkel',
+    '86': 'Kamut',
     }
 
 
@@ -112,12 +119,10 @@ def parse_url(url, today=False):
 
 
 parser = Parser('chemnitz_zwickau', handler=parse_url,
-                shared_prefix='https://www.swcz.de/bilderspeiseplan/xml.php?plan=')
+                shared_prefix='https://bilderspeiseplan.swcz.de/xml.php?plan=')
 parser.define('mensa-reichenhainer-strasse', suffix='1479835489')
 parser.define('mensa-strasse-der-nationen', suffix='773823070')
+parser.define('mensa-glauchau', suffix='9')
 parser.define('mensa-ring', suffix='4')
 parser.define('mensa-scheffelberg', suffix='3')
 parser.define('cafeteria-reichenhainer-strasse', suffix='7')
-parser.define('cafeteria-strasse-der-nationen', suffix='6')
-parser.define('cafeteria-ring', suffix='5')
-parser.define('cafeteria-scheffelberg', suffix='8')
