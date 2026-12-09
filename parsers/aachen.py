@@ -1,142 +1,158 @@
+import datetime
 import re
-from urllib.request import urlopen
+from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup as parse
-from bs4.element import Tag
 
 from pyopenmensa.feed import OpenMensaCanteen, buildLegend
 from utils import Parser
 
 
+# Since the website relaunch (end of November 2026) the Studierendenwerk Aachen
+# shows one page per canteen and day: /essen/?msp_mensa=<canteen id>&msp_day=<YYYY-MM-DD>.
+# For a day without a plan (weekend, holiday) the page silently shows another day,
+# so every page is checked against the day tab marked as active.
+
+PRICE_ROLES = {
+    'msp-preis-student': 'student',
+    'msp-preis-mitarbeiter': 'employee',
+    'msp-preis-gast': 'other',
+}
+
+DIET_NOTES = {
+    'msp-diet-vegan': 'vegan',
+    'msp-diet-vegetarisch': 'vegetarisch',
+    'msp-diet-olv': 'OLV',
+    'msp-diet-fisch': 'Fisch',
+    'msp-diet-gefluegel': 'Geflügel',
+    'msp-diet-rind': 'Rind',
+    'msp-diet-schwein': 'Schwein',
+}
+
+
 def parse_url(url, today=False):
     canteen = OpenMensaCanteen()
-    document = parse(urlopen(url).read(), 'lxml')
-
-    # todo only for: Tellergericht, vegetarisch, Klassiker, Empfehlung des Tages:
-    canteen.setAdditionalCharges('student', {'other': 1.5})
     # unwanted automatic notes extraction would be done in `OpenMensaCanteen.addMeal()`
     # if we used `LazyBuilder.setLegendData()`, so we bypass it using a custom attribute
-    canteen.legend = parse_legend(document)
+    canteen.legend = None
 
-    parse_all_days(canteen, document)
+    for day in days_to_parse(today):
+        document = fetch(url, day)
+        if shown_day(document) != day:  # no plan for this day
+            continue
+        if canteen.legend is None:
+            canteen.legend = parse_legend(document)
+        parse_day(canteen, day, document)
 
     return canteen.toXMLFeed()
 
 
+def days_to_parse(today=False):
+    """Today only, or all weekdays of the current and the next week."""
+    now = datetime.date.today()
+    if today:
+        return [now]
+    monday = now - datetime.timedelta(days=now.weekday())
+    return [monday + datetime.timedelta(days=offset)
+            for offset in list(range(5)) + list(range(7, 12))]
+
+
+def fetch(url, day):
+    request = Request('{}&msp_day={}'.format(url, day.isoformat()),
+                      headers={'User-Agent': 'OpenMensa Parser (https://github.com/mswart/openmensa-parsers)'})
+    return parse(urlopen(request).read(), 'lxml')
+
+
+def shown_day(document):
+    link = document.select_one('li.msp-tab--active a')
+    if link is None:
+        return None
+    day = parse_qs(urlparse(link.get('href', '')).query).get('msp_day')
+    try:
+        return datetime.date.fromisoformat(day[0]) if day else None
+    except ValueError:
+        return None
+
+
 def parse_legend(document):
-    regex = '\((?P<name>[\dA-Z]+)\)\s*(?P<value>[\w\s]+)'
-    return buildLegend(text=document.find(id='additives').text, regex=regex)
+    legend = document.find(attrs={'class': 'msp-legende'})
+    if legend is None:
+        return {}
+    regex = r'\((?P<name>[\dA-Z]+)\)\s*(?P<value>[\w\s-]+)'
+    return buildLegend(text=legend.text, regex=regex)
 
 
-def parse_all_days(canteen, document):
-    days = ('Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag',
-            'MontagNaechste', 'DienstagNaechste', 'MittwochNaechste', 'DonnerstagNaechste', 'FreitagNaechste')
-    for day in days:
-        day_column = document.find('div', id=day)
-        if day_column is None:  # assume closed?
-            continue
-        day_header = day_column.find_previous_sibling('h3')
-        parse_day(canteen, day_header.text, day_column)
-
-
-def parse_day(canteen, day, data):
-    if is_closed(data):
-        canteen.setDayClosed(day)
-        return
-
-    meals_table = data.find(attrs={'class': 'menues'})
-    add_meals_from_table(canteen, meals_table, day)
-
-    extras_table = data.find(attrs={'class': 'extras'})
-    add_meals_from_table(canteen, extras_table, day)
-
-
-def is_closed(data):
-    note = data.find(id='note')
-    if note:
-        return True
-    else:
-        return False
-
-
-def add_meals_from_table(canteen, table, day):
-    for item in table.find_all('tr'):
-        category, name, notes, price_tag = parse_meal(item, canteen.legend)
+def parse_day(canteen, day, document):
+    for meal in document.find_all('li', attrs={'class': 'msp-gericht'}):
+        category, name, notes, prices = parse_meal(meal, canteen.legend)
         if category and name:
-            canteen.addMeal(day, category, name, notes, prices=price_tag)
+            canteen.addMeal(day, category, name, notes, prices=prices)
+
+    # "Hauptbeilagen" and "Nebenbeilage" are listed separately below the meals
+    for group in document.find_all(attrs={'class': 'msp-beilage-gruppe'}):
+        label = group.find(attrs={'class': 'msp-beilage-label'})
+        values = group.find(attrs={'class': 'msp-beilage-werte'})
+        if label is None or values is None:
+            continue
+        name, notes = parse_description(values, canteen.legend)
+        if name:
+            canteen.addMeal(day, clean(label.text).rstrip(':'), name, notes)
 
 
-def parse_meal(table_row, legend):
-    category = table_row.find('span', attrs={'class': 'menue-category'}).text.strip()
+def parse_meal(item, legend):
+    description = item.find(attrs={'class': 'msp-gericht-name'})
+    if description is None:
+        return None, None, [], {}
 
-    description_container = table_row.find('span', attrs={'class': 'menue-desc'})
-    clean_description_container = get_cleaned_description_container(description_container)
-    name, notes = parse_description(clean_description_container, legend)
+    category_tag = description.find(attrs={'class': 'msp-gericht-kategorie'})
+    category = clean(category_tag.extract().text).rstrip(':') if category_tag else None
 
-    price_tag = table_row.find('span', attrs={'class': 'menue-price'})
-    if price_tag:
-        price_tag = price_tag.text.strip()
+    name, notes = parse_description(description, legend)
 
-    # Add extra notes for vegetarian and vegan meals
-    if table_row.has_attr('class') and 'vegan' in table_row['class']:
-        notes.append('vegan')
-    if table_row.has_attr('class') and 'OLV' in table_row['class']:
-        notes.append('OLV')
+    side_dish = item.find(attrs={'class': 'msp-gericht-beilage'})
+    if side_dish and clean(side_dish.text):
+        notes.append(clean(side_dish.text))
 
-    return category, name, notes, price_tag
+    # vegan, vegetarian, meat type, ... are only given as CSS classes
+    classes = item.get('class', [])
+    notes += [note for css_class, note in DIET_NOTES.items() if css_class in classes]
 
+    prices = {}
+    for price in item.find_all(attrs={'class': 'msp-preis'}):
+        role = next((PRICE_ROLES[c] for c in price.get('class', []) if c in PRICE_ROLES), None)
+        if role and clean(price.text):
+            prices[role] = clean(price.text)
 
-def get_cleaned_description_container(description_container):
-    # "Hauptbeilage" and "Nebenbeilage" are flat,
-    # while the others are wrapped in <span class="expand-nutr">
-    effective_description_container = description_container.find('span', attrs={
-        'class': 'expand-nutr'}) or description_container
-
-    def is_valid_description_element(element):
-        if not isinstance(element, Tag):
-            return True
-        # Keep <span class="seperator">oder</span>, notice typo in "seperator"
-        if element.name == 'span' and 'seperator' in element['class']:
-            # Sometimes it's empty, i. e. <span class="seperator"></span>
-            return len(element.contents) > 0
-        # Keep <sup> tags for notes
-        if element.name == 'sup':
-            return True
-        return False
-
-    description_container = list(filter(
-        is_valid_description_element,
-        effective_description_container.children
-    ))
-
-    return description_container
+    return category, name, notes, prices
 
 
-def parse_description(description_container, legend):
-    name_parts = []
-    notes = set()
-    for element in description_container:
-        if type(element) is Tag and element.name == 'sup':
-            notes.update(element.text.strip().split(','))
-        else:
-            name_parts.append(element.string.strip())
-    name = re.sub(r"\s+", ' ', ' '.join(name_parts))
-    notes = [legend.get(n, n) for n in sorted(notes) if n]
+def parse_description(container, legend):
+    """Meal name without the additive/allergen codes (<sup class="msp-code">), which become notes."""
+    codes = set()
+    for sup in container.find_all('sup'):
+        codes.update(code.strip() for code in sup.extract().text.split(','))
+    name = clean(container.text).replace(' |', ' |')
+    notes = [legend.get(code, code) for code in sorted(codes) if code]
     return name, notes
+
+
+def clean(text):
+    return re.sub(r'\s+', ' ', text).strip()
 
 
 parser = Parser(
     'aachen',
     handler=parse_url,
-    shared_prefix='http://www.studierendenwerk-aachen.de/speiseplaene/',
+    shared_prefix='https://www.studierendenwerk-aachen.de/essen/?msp_mensa=',
 )
 
-parser.define('academica', suffix='academica-w.html')
-parser.define('ahorn', suffix='ahornstrasse-w.html')
-parser.define('templergraben', suffix='templergraben-w.html')
-parser.define('bayernallee', suffix='bayernallee-w.html')
-parser.define('eups', suffix='eupenerstrasse-w.html')
-parser.define('goethe', suffix='goethestrasse-w.html')
-parser.define('vita', suffix='vita-w.html')
-parser.define('zeltmensa', suffix='forum-w.html')
-parser.define('juelich', suffix='juelich-w.html')
+parser.define('academica', suffix='3366')
+parser.define('ahorn', suffix='3363')
+parser.define('templergraben', suffix='6138')
+parser.define('bayernallee', suffix='3365')
+parser.define('eups', suffix='3362')
+parser.define('vita', suffix='3361')
+parser.define('juelich', suffix='3364')
+parser.define('kmac', suffix='3359')
+parser.define('suedpark', suffix='3360')
